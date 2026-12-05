@@ -1,0 +1,29 @@
+# ---- 运行产物 ----
+logs/
+build_exe_tmp/
+dist/
+*.log
+启动错误.log
+运行日志.txt
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 可选组件：YOLO 权重 18 MB，不想让仓库变大的话保持注释掉 ----
+# assets/yolo/best.pt
+
+# 本机快捷方式
+斗地主军师.lnk
+
