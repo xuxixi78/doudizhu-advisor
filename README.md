@@ -36,7 +36,7 @@ Windows 桌面上的《欢乐斗地主》实时出牌建议工具。**自动读�
 
 ### 方式一：下载打包版（推荐，不用装 Python）
 
-1. 从 [Releases](../../releases) 下载 `斗地主军师-win64.zip`（约 290 MB）
+1. 从 [Releases](../../releases) 下载 `doudizhu-advisor-v1.0.0-win64.zip`（约 290 MB）
 2. 解压到任意目录
 3. 双击 `斗地主军师.exe`
 
