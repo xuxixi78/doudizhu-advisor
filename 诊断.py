@@ -1,18 +1,15 @@
-"""现场诊断：抓当前这一帧，把识别链路每一环的真实数据打出来。
+"""现场诊断：抓当前一帧，把识别链路的真实数据逐项打出来。
 
-识别不准、一直显示"等对手"、建议离谱时先跑这个：
+识别不准、手牌不对、建议奇怪时先跑这个：
 
     python 诊断.py
 
-会把当前画面存到 logs\diag_live.png，并打印：
-  窗口尺寸 / 检测到的每张牌 / 区域划分 / 手牌 / 桌面 / 记牌器 / 轮次判定
+会把当前画面存到 logs\\diag_live.png，并打印窗口尺寸、手牌、桌面、记牌器、
+地主标记、轮次判定。不改任何东西，可以放心跑。
 """
 from __future__ import annotations
 
-import ctypes
 import sys
-import time
-from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -24,87 +21,83 @@ import numpy as np  # noqa: E402
 from ddzcore.cards import RANK_NAMES, fmt  # noqa: E402
 
 
+def save_png(img: np.ndarray, path: Path) -> bool:
+    """中文路径安全写入（cv2.imwrite 对非 ASCII 路径会静默失败）。"""
+    ok, buf = cv2.imencode(".png", img)
+    if ok:
+        buf.tofile(str(path))
+    return bool(ok)
+
+
 def main() -> int:
-    from ddzcore.yolo_vision import YoloScreen
-    from ddzcore.vision import PLAY_BTN_BOX
+    from ddzcore.vision import BASE_H, BASE_W, PLAY_BTN_BOX, Screen
 
     print("=" * 52)
     print(" 现场诊断")
     print("=" * 52)
 
-    screen = YoloScreen()
+    screen = Screen()
     try:
         img = screen.grab()
     except Exception as exc:  # noqa: BLE001
         print(f"[失败] 抓不到游戏窗口：{exc}")
-        print("       先把欢乐斗地主打开，停在牌桌上再跑。")
+        print("       先把欢乐斗地主打开、停在牌桌上再跑。")
         return 1
 
     h, w = img.shape[:2]
-    print(f"\n[窗口] 客户区 {w}x{h}   亮度均值 {img.mean():.1f}")
+    print(f"\n[窗口] 客户区 {screen.client_size[0]}x{screen.client_size[1]}  "
+          f"归一化后 {w}x{h}")
     if img.mean() < 5:
-        print("       ⚠ 画面全黑：窗口被最小化，PrintWindow 拿不到内容")
+        print("       ⚠ 画面全黑：窗口被最小化了，PrintWindow 拿不到内容")
         return 1
 
-    # 保存原图（中文路径要用 imencode）
     logs = ROOT / "logs"
     logs.mkdir(exist_ok=True)
     shot = logs / "diag_live.png"
-    ok, buf = cv2.imencode(".png", img)
-    if ok:
-        buf.tofile(str(shot))
+    if save_png(img, shot):
         print(f"[截图] {shot}")
 
-    # ---- 检测 ----
-    dets = screen.detect(img)
-    print(f"\n[检测] scale={screen.cal.scale:.3f}   共 {len(dets)} 个目标")
-    for d in dets:
-        print(f"    x={d.x0:6.0f} y={d.y0:5.0f}  {d.name:6} {d.conf:.2f}  中心({d.cx:.0f},{d.cy:.0f})")
-
-    print(f"\n[区域] {screen.last_zones}")
-
+    # 手牌
     hand = screen.read_hand(img)
     print(f"\n[手牌] {len(hand)} 张: {fmt(hand)}")
+    from collections import Counter
+
     cnt = Counter(hand)
     bombs = [RANK_NAMES[r] for r, n in cnt.items() if n == 4]
     if bombs:
         print(f"       其中炸弹: {' '.join(bombs)}")
+    if len(hand) not in (0, 17, 20):
+        print(f"       ⚠ 张数异常（正常是 0 / 17 / 20），可能窗口比例不对或换皮肤了")
+
+    # 桌面
     for who in ("上家", "下家", "我"):
         t = screen.read_table(img, who)
         print(f"[桌面] {who}: {len(t)} 张 {fmt(t) if t else '-'}")
 
-    # ---- 轮次判定（关键）----
-    base = screen._to_base(img)
-    x, y, bw, bh = PLAY_BTN_BOX
-    roi = base[y:y + bh, x:x + bw]
-    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (10, 110, 140), (32, 255, 255))
-    ratio = float(mask.mean() / 255)
-    print(f"\n[轮次] 判定区 PLAY_BTN_BOX=({x},{y},{bw},{bh}) 在 {screen._to_base(img).shape[1]}x"
-          f"{screen._to_base(img).shape[0]} 上")
-    print(f"       橙色占比 {ratio:.3f}   阈值 0.25   ->  my_turn={ratio > 0.25}")
-    ok, b2 = cv2.imencode(".png", roi)
-    if ok:
-        b2.tofile(str(logs / "diag_btn.png"))
-        print(f"       判定区截图 {logs / 'diag_btn.png'}")
-    # 整条底部按钮带的橙色分布，帮助判断按钮实际在哪
-    print("\n[底部橙色分布] 每 60px 一段（占比>0.25 说明这段有亮色按钮）")
-    band_y = 470
-    for bx in range(0, base.shape[1] - 60, 60):
-        seg = base[band_y:band_y + 80, bx:bx + 60]
-        if seg.size == 0:
-            continue
-        s_hsv = cv2.cvtColor(seg, cv2.COLOR_BGR2HSV)
-        s_mask = cv2.inRange(s_hsv, (10, 110, 140), (32, 255, 255))
-        r = float(s_mask.mean() / 255)
-        if r > 0.08:
-            print(f"    x={bx:4}-{bx+60:4}  {r:.2f}  {'← 可能是出牌按钮' if r > 0.25 else ''}")
-
+    # 记牌器
     counter = screen.read_counter(img)
     live = {RANK_NAMES[r]: v for r, v in counter.items() if v}
-    print(f"\n[记牌器] counter_ok={screen.counter_ok}  读到 {len(live)} 格: {live}")
+    print(f"\n[记牌器] counter_ok={screen.counter_ok}  读到 {len(live)} 格")
+    if live:
+        print(f"         {live}")
+    else:
+        print("         一格都没读到 —— 游戏内记牌器没开（付费道具），或被弹窗压住")
 
-    print(f"\n[地主标记] {screen.read_landlord(img)}    底牌翻开={screen.bottom_shown(img)}")
+    # 状态判断
+    print(f"\n[状态] 地主标记={screen.read_landlord(img)}  "
+          f"底牌翻开={screen.bottom_shown(img)}  结算页={screen.result_screen(img)}")
+
+    x, y, bw, bh = PLAY_BTN_BOX
+    roi = img[y:y + bh, x:x + bw]
+    if roi.size:
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, (10, 110, 140), (32, 255, 255))
+        ratio = float(mask.mean() / 255)
+        print(f"       轮次判定区 ({x},{y},{bw},{bh}) 橙色占比 {ratio:.3f} "
+              f"→ my_turn={ratio > 0.25}")
+        if save_png(roi, logs / "diag_btn.png"):
+            print(f"       判定区截图 {logs / 'diag_btn.png'}")
+
     print("\n把上面的输出复制给我。")
     return 0
 

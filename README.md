@@ -177,17 +177,17 @@ DouZero 模型打分           一次前向，几十毫秒
 
 ---
 
-## 两套识别
+## 识别方式
 
-| | 模板（`启动.bat`） | YOLO（`启动YOLO.bat`） |
-|---|---|---|
-| 原理 | 15 张皮肤截图做匹配 | 目标检测（[han-card-tracker](https://github.com/hey-three/han-card-tracker) 的 yolov11s768） |
-| 内存 | 65 MB | 274 MB |
-| 启动 | 秒开 | 5–10 秒 |
-| 换窗口大小 | resize 回基准 | 原生支持，0.7×–2.0× 实测一致 |
-| 换皮肤 | 要重抓模板 | 支持 |
+用 `assets/templates/` 里 15 个点数的截图做模板匹配。两个关键细节：
 
-两套共用同一个决策层。默认用模板版，它更快也够准；换了皮肤或改了窗口比例再切 YOLO。
+**手牌是叠着放的**，每张只露左上角。所以不能"过阈值就算数"——3 和 8、6 和 9 形状太像，同一位置会好几个模板都能过，谁先谁算数就会出现"88 读成 55"。正确做法是：先取所有模板响应的**并集**定位牌位，再在每个位点上用 15 个模板各比一次取最大分。
+
+**大小王模板是同一张红王截的灰度图**，形状完全一样，只能靠 HSV 红色占比区分（大王红、小王黑）。
+
+窗口缩放不影响：抓图后统一 resize 回 1440×810 基准再识别。实测窗口从 0.9× 到 1.1× 往返，识别结果一致。
+
+**代价**：换皮肤必须重抓模板。
 
 ---
 
@@ -195,17 +195,14 @@ DouZero 模型打分           一次前向，几十毫秒
 
 ```
 斗地主军师\
-├─ 启动.bat / 启动YOLO.bat / 完整界面.bat / 诊断.bat
-├─ hud.py                悬浮条（模板识别）
-├─ hud_yolo.py           悬浮条（YOLO 识别）
+├─ 启动.bat / 完整界面.bat / 诊断.bat
+├─ hud.py                悬浮条
 ├─ app_main.py           打包版入口（带环境自检）
 ├─ 自检.py                环境检查
 ├─ 自测.py                离线全链路回归，不连游戏
 ├─ 诊断.py                现场抓一帧，打印全部识别数据
 ├─ ddzcore\
 │  ├─ vision.py          模板识别
-│  ├─ yolo_vision.py     YOLO 识别
-│  ├─ layout.py          缩放自标定 + 区域聚类（YOLO 版）
 │  ├─ auto.py            一帧画面 → 完整对局状态
 │  ├─ douzero_backend.py DouZero 接入：局面编码 + 合法动作 + 打分
 │  ├─ tracker.py         逐手记账、过牌推理
@@ -216,8 +213,7 @@ DouZero 模型打分           一次前向，几十毫秒
 ├─ douzero_src\          DouZero 源码 + 三个权重（Apache-2.0）
 ├─ assets\
 │  ├─ templates\         34 张识别模板
-│  ├─ digits\            记牌器数字 0-4
-│  └─ yolo\best.pt       YOLO 权重 18 MB（可选）
+│  └─ digits\            记牌器数字 0-4
 ├─ tools\                打包脚本、基准测试、图标生成
 └─ tests\                单元测试 + 识别回归 + 测试图
 ```
@@ -260,7 +256,7 @@ python 诊断.py     # 现场抓一帧：窗口尺寸、检出几张牌、手牌
 - **记牌器是游戏内付费道具**。没开的时候：
   - 「外面还剩什么」**不受影响**——它靠你的手牌 + 已出的牌反推；
   - 「各家还剩几张」只能从 20/17 起逐手扣，会有误差。
-- **换皮肤要重抓模板**：模板版依赖 `assets/templates/` 里那 34 张图，皮肤一换就认不出。这时切 `启动YOLO.bat`。
+- **换皮肤要重抓模板**：依赖 `assets/templates/` 里那 34 张图，皮肤一换就认不出，需要重新截图做模板。
 - **窗口拉成极端宽高比**（远不是 16:9）会失真，牌面认不准。
 
 **实现上的取舍**
@@ -306,7 +302,6 @@ python 诊断.py     # 现场抓一帧：窗口尺寸、检出几张牌、手牌
 
 - **[DouZero](https://github.com/kwai/DouZero)**（快手，ICML 2021，Apache-2.0）—— 全部出牌决策来自它
 - **[DouZero_For_Happy_DouDiZhu](https://github.com/tianqiraf/DouZero_For_HappyDouDiZhu)** —— 把 DouZero 接到欢乐斗地主上的早期工作，本项目的权重整理方式参考了它
-- **[han-card-tracker](https://github.com/hey-three/han-card-tracker)** —— YOLO 识别层用的 yolov11s768 权重和训练数据集来自这里
 - **[rlcard](https://github.com/datamllab/rlcard)** —— 牌型判定的思路参考
 
 ## License
