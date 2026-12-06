@@ -65,7 +65,7 @@ def key_cards(counter: dict[int, int], limit: int = 7) -> str:
 
 
 class Hud:
-    def __init__(self) -> None:
+    def __init__(self, demo: bool = False) -> None:
         self.root = tk.Tk()
         r = self.root
         r.overrideredirect(True)
@@ -128,8 +128,41 @@ class Hud:
         self.current_st = None
         self.last_len = 0
         self.hold_until = 0.0        # 出牌后建议继续留在屏幕上的截止时间
-        threading.Thread(target=self._worker, daemon=True).start()
+        self.engine = "…"            # 决策引擎名，worker 起来后填（douzero / 无引擎）
+        if demo:
+            self._fill_demo()
+        else:
+            threading.Thread(target=self._worker, daemon=True).start()
         r.after(120, self._poll)
+
+    # ---------- 演示数据 ----------
+    def _fill_demo(self) -> None:
+        """用一局真实牌面渲染界面，方便预览（不连游戏）。
+
+        python hud.py --demo
+        """
+        from ddzcore.auto import Snapshot
+        from ddzcore.combo import detect
+        from ddzcore.search import Advice
+        from ddzcore.state import GameState, Played
+
+        hand = [0, 1, 3, 4, 4, 4, 5, 7, 9, 9, 10, 10, 11, 11, 12, 12, 13]
+        snap = Snapshot(
+            hand=sorted(hand),
+            counter={14: 1, 12: 1, 11: 2, 10: 3, 8: 2, 6: 3, 5: 3, 2: 2},
+            counter_ok=True,
+            my_turn=True,
+            table={"上家": [2, 2, 2, 2, 11, 6], "下家": [0, 0], "我": []},
+            landlord=2,
+        )
+        last = detect([0, 0])
+        st = GameState(my_hand=list(snap.hand), landlord_seat=2, counts=[17, 20, 6])
+        if last:
+            st.history.append(Played(1, last))
+        adv = Advice(detect([12, 12]), 0.71, "", [])
+        self.engine = "demo"
+        self.q.put(("info", "演示模式（未连接游戏）"))
+        self.q.put(("snap", (snap, "play", adv, st, None, "", "上家:顺子[3 4 5 6 7] | 下家:不出")))
 
     # ---------- 窗口 ----------
     def _press(self, event) -> None:
@@ -170,7 +203,8 @@ class Hud:
         except Exception as exc:  # noqa: BLE001
             self.q.put(("error", f"初始化失败：{exc}"))
             return
-        self.q.put(("info", "就绪，等牌局"))
+        self.engine = reader.engine
+        self.q.put(("info", f"就绪（{reader.engine}）· 等牌局"))
         sig = ""
         while True:
             try:
@@ -263,18 +297,22 @@ class Hud:
             self.current = adv
             self.current_st = st
 
+        engine = getattr(self, "engine", "…")
         landlord = st.landlord_seat if st else snap.landlord
-        if landlord is None:
-            role = "?"
-            head = "地主未识别 · 等画面出现地主标记" if len(snap.hand) < 20 else "地主 · 我先出"
-        else:
-            role = "地主" if side(0, landlord) == "landlord" else "农民"
-            head = f"{role} · 地主是{SEAT_NAME.get(landlord, '?')}" if role == "农民" else "地主 · 我先出"
         if phase == "bid":
-            head = "叫牌阶段 · 三家各 17 张（有人叫过就抢）"
-        if track:
-            head = f"{head}    {track}"
-        self.top.config(text=head, fg=BLUE if role == "农民" else GOLD)
+            head, color = "叫牌阶段", BLUE
+            role = "?"
+        elif landlord is None:
+            role = "?"
+            head = "地主 · 我先出" if len(snap.hand) >= 20 else "农民 · 地主未识别"
+            color = GOLD
+        elif landlord == 0:
+            role, head, color = "地主", "地主 · 我先出", GOLD
+        else:
+            role = "农民"
+            head = f"农民 · 地主是{SEAT_NAME.get(landlord, '?')}"
+            color = BLUE
+        self.top.config(text=f"{head}    手牌 {len(snap.hand)}    [{engine}]", fg=color)
 
         if phase == "bid" and bid is not None:
             verdict, detail = bid
@@ -283,21 +321,43 @@ class Hud:
             self.sub.config(text=detail)
         elif self.current is not None:
             cur = self.current
-            fresh = snap.my_turn or time.time() <= self.hold_until
-            color = (ORANGE if cur.combo is None else GREEN) if fresh else MUTED
-            self.main.config(text=cur.headline(), fg=color)
-            self.sub.config(text=cur.reason)
-        elif snap.my_turn and getattr(snap, "table_bad", False):
+            self.main.config(text=cur.headline(), fg=ORANGE if cur.combo is None else GREEN)
+            last = st.last_combo() if st else None
+            if cur.combo is not None:
+                hint = f"要压：{last.text()}" if last else "自由出牌 · 出这手最省手数"
+            elif getattr(cur, "cannot", False):
+                hint = f"压不过 {last.text()}" if last else "这手没牌能出"
+            else:
+                # 能压但主动让过 —— 多半是队友快走完，不写清楚会被当成程序坏了
+                mate = None
+                if st is not None:
+                    mates = [s for s in (1, 2)
+                             if side(s, st.landlord_seat) == side(0, st.landlord_seat)]
+                    if mates:
+                        mate = min(st.counts[s] for s in mates)
+                hint = "主动让过"
+                if mate is not None and mate <= 5:
+                    hint += f" · 队友只剩 {mate} 张，不抢他牌权"
+                elif last is not None:
+                    hint += f" · 让 {last.text()}"
+            if snap.my_turn:
+                hint += "    ← 你的回合"
+            self.sub.config(text=hint)
+        elif getattr(snap, "table_bad", False):
             self.main.config(text="桌面牌没认全", fg=ORANGE)
             self.sub.config(text="对方那手牌只认出几张，组不成牌型。这一帧不给建议，"
                                  "半秒后自己会重算")
-        elif snap.my_turn:
-            self.main.config(text="想…", fg=MUTED)
-            self.sub.config(text="")
-        else:
+        elif phase == "play":
             last = st.last_combo() if st else None
+            if last is None:
+                self.main.config(text="重算中", fg=MUTED)
+                self.sub.config(text="自由出牌 · 这帧没算出建议")
+            else:
+                self.main.config(text="等对手", fg=MUTED)
+                self.sub.config(text=f"当前要压：{last.text()}")
+        else:
             self.main.config(text="等对手", fg=MUTED)
-            self.sub.config(text=f"当前要压：{last.text()}" if last else "等待对手出牌")
+            self.sub.config(text="等待对手出牌")
 
         if st is not None:
             self.counts.config(text="下家 " + str(st.counts[1]) + " · 上家 " + str(st.counts[2]))
@@ -324,7 +384,8 @@ class Hud:
 
 
 def main() -> int:
-    Hud().run()
+    # --demo：用一局假数据渲染界面，不连游戏。方便预览或截图。
+    Hud(demo="--demo" in sys.argv).run()
     return 0
 
 
